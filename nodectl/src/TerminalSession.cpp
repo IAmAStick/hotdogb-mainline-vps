@@ -241,6 +241,27 @@ void TerminalTab::writeBytes(const QByteArray &data) {
     }
 }
 
+void TerminalTab::sendMouseEvent(int button, bool pressed, int col, int row) {
+    if (m_masterFd < 0 || m_mouseMode == 0) return;
+    col = std::clamp(col, 1, m_cols);
+    row = std::clamp(row, 1, m_rows);
+    if (m_sgrMouse) {
+        const QByteArray seq = QStringLiteral("\x1b[<%1;%2;%3%4")
+            .arg(button)
+            .arg(col)
+            .arg(row)
+            .arg(pressed ? QLatin1Char('M') : QLatin1Char('m'))
+            .toLatin1();
+        writeBytes(seq);
+    } else if (col <= 223 && row <= 223) {
+        QByteArray seq("\x1b[M", 3);
+        seq.append(static_cast<char>(32 + (pressed ? button : 3)));
+        seq.append(static_cast<char>(32 + col));
+        seq.append(static_cast<char>(32 + row));
+        writeBytes(seq);
+    }
+}
+
 void TerminalTab::scrollBy(int deltaLines) {
     if (m_inAltScreen) return;
     const int maxOff = static_cast<int>(m_scrollback.size());
@@ -383,6 +404,10 @@ void TerminalTab::handleCodepoint(char32_t cp) {
             m_cursorRow = 0;
             m_cursorCol = 0;
             m_pendingWrap = false;
+            m_appCursorKeys = false;
+            m_mouseMode = 0;
+            m_sgrMouse = false;
+            m_altScroll = false;
             m_fg = kDefaultFg;
             m_bg = QColor();
             m_bold = m_dim = m_inverse = false;
@@ -446,8 +471,20 @@ void TerminalTab::handleCsi(char finalByte) {
         if (finalByte == 'h' || finalByte == 'l') {
             const bool enable = (finalByte == 'h');
             for (int mode : params) {
-                if (mode == 25) {
+                if (mode == 1) {
+                    m_appCursorKeys = enable;
+                } else if (mode == 25) {
                     m_cursorVisible = enable;
+                } else if (mode == 1000 || mode == 1002 || mode == 1003) {
+                    if (enable) {
+                        m_mouseMode = mode;
+                    } else if (m_mouseMode == mode) {
+                        m_mouseMode = 0;
+                    }
+                } else if (mode == 1006) {
+                    m_sgrMouse = enable;
+                } else if (mode == 1007) {
+                    m_altScroll = enable;
                 } else if (mode == 1049 || mode == 47 || mode == 1047) {
                     if (enable) enterAltScreen();
                     else leaveAltScreen();
@@ -770,6 +807,9 @@ void TerminalTab::leaveAltScreen() {
     }
     m_cursorRow = std::clamp(m_savedRow, 0, m_rows - 1);
     m_cursorCol = std::clamp(m_savedCol, 0, m_cols - 1);
+    m_mouseMode = 0;
+    m_sgrMouse = false;
+    m_appCursorKeys = false;
     m_inAltScreen = false;
 }
 
@@ -929,13 +969,13 @@ void TerminalManager::sendSpecialKey(const QString &keyName) {
     } else if (keyName == QStringLiteral("Backspace")) {
         seq = "\x7f";
     } else if (keyName == QStringLiteral("Up") || keyName == QStringLiteral("↑")) {
-        seq = "\x1b[A";
+        seq = tab->appCursorKeys() ? "\x1bOA" : "\x1b[A";
     } else if (keyName == QStringLiteral("Down") || keyName == QStringLiteral("↓")) {
-        seq = "\x1b[B";
+        seq = tab->appCursorKeys() ? "\x1bOB" : "\x1b[B";
     } else if (keyName == QStringLiteral("Right") || keyName == QStringLiteral("→")) {
-        seq = "\x1b[C";
+        seq = tab->appCursorKeys() ? "\x1bOC" : "\x1b[C";
     } else if (keyName == QStringLiteral("Left") || keyName == QStringLiteral("←")) {
-        seq = "\x1b[D";
+        seq = tab->appCursorKeys() ? "\x1bOD" : "\x1b[D";
     } else if (keyName == QStringLiteral("Home")) {
         seq = "\x1b[H";
     } else if (keyName == QStringLiteral("End")) {
@@ -973,10 +1013,10 @@ void TerminalManager::sendQtKey(int qtKey, int qtModifiers, const QString &text)
     case Qt::Key_Tab:       seq = "\t"; break;
     case Qt::Key_Backtab:   seq = "\x1b[Z"; break;
     case Qt::Key_Escape:    seq = "\x1b"; break;
-    case Qt::Key_Up:        seq = "\x1b[A"; break;
-    case Qt::Key_Down:      seq = "\x1b[B"; break;
-    case Qt::Key_Right:     seq = "\x1b[C"; break;
-    case Qt::Key_Left:      seq = "\x1b[D"; break;
+    case Qt::Key_Up:        seq = tab->appCursorKeys() ? "\x1bOA" : "\x1b[A"; break;
+    case Qt::Key_Down:      seq = tab->appCursorKeys() ? "\x1bOB" : "\x1b[B"; break;
+    case Qt::Key_Right:     seq = tab->appCursorKeys() ? "\x1bOC" : "\x1b[C"; break;
+    case Qt::Key_Left:      seq = tab->appCursorKeys() ? "\x1bOD" : "\x1b[D"; break;
     case Qt::Key_Home:      seq = "\x1b[H"; break;
     case Qt::Key_End:       seq = "\x1b[F"; break;
     case Qt::Key_Delete:    seq = "\x1b[3~"; break;
@@ -1061,7 +1101,7 @@ void TerminalCanvas::geometryChange(const QRectF &newGeometry, const QRectF &old
 void TerminalCanvas::wheelEvent(QWheelEvent *event) {
     const int delta = event->angleDelta().y();
     if (delta != 0) {
-        scrollLines(delta > 0 ? 3 : -3);
+        touchScroll(delta > 0 ? 3 : -3, event->position().x(), event->position().y());
         event->accept();
     }
 }
@@ -1070,6 +1110,45 @@ void TerminalCanvas::scrollLines(int delta) {
     if (!m_manager) return;
     if (auto *tab = m_manager->activeTab()) {
         tab->scrollBy(delta);
+    }
+}
+
+void TerminalCanvas::touchTap(qreal x, qreal y) {
+    if (!m_manager) return;
+    auto *tab = m_manager->activeTab();
+    if (!tab || !tab->mouseTracking()) return;
+
+    const int col = std::clamp(static_cast<int>(std::floor((x - kPadX) / m_charWidth)) + 1, 1, tab->cols());
+    const int row = std::clamp(static_cast<int>(std::floor((y - kPadY) / m_lineHeight)) + 1, 1, tab->rows());
+    tab->sendMouseEvent(0, true, col, row);
+    tab->sendMouseEvent(0, false, col, row);
+}
+
+void TerminalCanvas::touchScroll(int lines, qreal x, qreal y) {
+    if (!m_manager || lines == 0) return;
+    auto *tab = m_manager->activeTab();
+    if (!tab) return;
+
+    if (!tab->inAltScreen()) {
+        tab->scrollBy(lines);
+        return;
+    }
+
+    const int count = std::min(5, std::abs(lines));
+    if (tab->mouseTracking()) {
+        const int col = std::clamp(static_cast<int>(std::floor((x - kPadX) / m_charWidth)) + 1, 1, tab->cols());
+        const int row = std::clamp(static_cast<int>(std::floor((y - kPadY) / m_lineHeight)) + 1, 1, tab->rows());
+        const int btn = (lines > 0) ? 64 : 65;
+        for (int i = 0; i < count; ++i) {
+            tab->sendMouseEvent(btn, true, col, row);
+        }
+    } else {
+        const QByteArray seq = (lines > 0)
+            ? (tab->appCursorKeys() ? QByteArray("\x1bOA") : QByteArray("\x1b[A"))
+            : (tab->appCursorKeys() ? QByteArray("\x1bOB") : QByteArray("\x1b[B"));
+        for (int i = 0; i < count; ++i) {
+            tab->writeBytes(seq);
+        }
     }
 }
 

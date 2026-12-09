@@ -208,25 +208,28 @@ void BluetoothManager::toggleScan() {
         return;
     }
 
-    m_scanProc = new QProcess(this);
-    connect(m_scanProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this](int, QProcess::ExitStatus) {
-                if (m_scanProc) {
-                    m_scanProc->deleteLater();
+    auto *proc = new QProcess(this);
+    m_scanProc = proc;
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc](int, QProcess::ExitStatus) {
+                if (m_scanProc == proc) {
                     m_scanProc = nullptr;
                 }
+                proc->deleteLater();
                 if (m_scanning) {
                     m_scanning = false;
                     m_pollTimer.setInterval(5000);
                     emit stateChanged();
                 }
             });
-    connect(m_scanProc, &QProcess::errorOccurred, this, [this]() {
-        stopScan();
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError) {
+        if (m_scanProc == proc) {
+            stopScan();
+        }
     });
 
-    m_scanProc->start(QStringLiteral("bluetoothctl"), {});
-    m_scanProc->write("power on\nscan on\n");
+    proc->start(QStringLiteral("bluetoothctl"), {});
+    proc->write("power on\nscan on\n");
     m_scanning = true;
     m_pollTimer.setInterval(1500);
     m_scanTimeout.start();
@@ -236,16 +239,18 @@ void BluetoothManager::toggleScan() {
 
 void BluetoothManager::stopScan() {
     m_scanTimeout.stop();
-    if (m_scanProc) {
-        if (m_scanProc->state() != QProcess::NotRunning) {
-            m_scanProc->write("scan off\nquit\n");
-            m_scanProc->closeWriteChannel();
-            if (!m_scanProc->waitForFinished(800)) {
-                m_scanProc->kill();
+    if (QProcess *proc = m_scanProc) {
+        m_scanProc = nullptr;
+        proc->disconnect(this);
+        if (proc->state() != QProcess::NotRunning) {
+            proc->write("scan off\nquit\n");
+            proc->closeWriteChannel();
+            if (!proc->waitForFinished(800)) {
+                proc->kill();
+                proc->waitForFinished(300);
             }
         }
-        m_scanProc->deleteLater();
-        m_scanProc = nullptr;
+        proc->deleteLater();
     }
     if (m_scanning) {
         m_scanning = false;
@@ -288,30 +293,57 @@ void BluetoothManager::forgetDevice(const QString &mac) {
 
 void BluetoothManager::pairDevice(const QString &mac) {
     if (mac.isEmpty() || m_busyMacs.contains(mac)) return;
+    stopScan();
     m_busyMacs.insert(mac);
     rebuildLists();
 
     auto *proc = new QProcess(this);
     connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, proc, mac](int, QProcess::ExitStatus) {
-                m_busyMacs.remove(mac);
+                proc->disconnect(this);
                 proc->deleteLater();
-                refresh();
+
+                auto *trustProc = new QProcess(this);
+                connect(trustProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                        [this, trustProc, mac](int, QProcess::ExitStatus) {
+                            trustProc->disconnect(this);
+                            trustProc->deleteLater();
+
+                            auto *connProc = new QProcess(this);
+                            connect(connProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                                    [this, connProc, mac](int, QProcess::ExitStatus) {
+                                        connProc->disconnect(this);
+                                        m_busyMacs.remove(mac);
+                                        connProc->deleteLater();
+                                        refresh();
+                                    });
+                            connect(connProc, &QProcess::errorOccurred, this, [this, connProc, mac]() {
+                                connProc->disconnect(this);
+                                m_busyMacs.remove(mac);
+                                connProc->deleteLater();
+                                refresh();
+                            });
+                            connProc->start(QStringLiteral("bluetoothctl"),
+                                            {QStringLiteral("--timeout"), QStringLiteral("15"), QStringLiteral("connect"), mac});
+                        });
+                connect(trustProc, &QProcess::errorOccurred, this, [this, trustProc, mac]() {
+                    trustProc->disconnect(this);
+                    m_busyMacs.remove(mac);
+                    trustProc->deleteLater();
+                    refresh();
+                });
+                trustProc->start(QStringLiteral("bluetoothctl"),
+                                 {QStringLiteral("--timeout"), QStringLiteral("10"), QStringLiteral("trust"), mac});
             });
     connect(proc, &QProcess::errorOccurred, this, [this, proc, mac]() {
+        proc->disconnect(this);
         m_busyMacs.remove(mac);
         rebuildLists();
         proc->deleteLater();
     });
 
-    // Pair -> Trust -> Connect in a single non-blocking bluetoothctl session
-    proc->start(QStringLiteral("bluetoothctl"), {});
-    const QByteArray script =
-        "agent NoInputNoOutput\ndefault-agent\n"
-        "pair " + mac.toLatin1() + "\n"
-        "trust " + mac.toLatin1() + "\n"
-        "connect " + mac.toLatin1() + "\n"
-        "quit\n";
-    proc->write(script);
-    proc->closeWriteChannel();
+    proc->start(QStringLiteral("bluetoothctl"),
+                {QStringLiteral("--agent"), QStringLiteral("NoInputNoOutput"),
+                 QStringLiteral("--timeout"), QStringLiteral("20"),
+                 QStringLiteral("pair"), mac});
 }

@@ -7,6 +7,7 @@ Item {
     height: Theme.canvasHeight
 
     property bool keyboardVisible: true
+    property bool fullscreen: false
 
     // Capture physical USB / Bluetooth keyboard input when Terminal screen is active
     focus: visible
@@ -20,13 +21,13 @@ Item {
         event.accepted = true
     }
 
-    // Terminal Work Surface Card: (328, 16, 2016, 1048)
+    // Terminal Work Surface Card: (328, 16, 2016, 1048), or notch-safe fullscreen (64, 12, 2320, 1056)
     Card {
         id: workCard
-        x: 328
-        y: 16
-        width: 2016
-        height: 1048
+        x: termPage.fullscreen ? Theme.notchInset : 328
+        y: termPage.fullscreen ? 12 : 16
+        width: termPage.fullscreen ? (Theme.canvasWidth - Theme.notchInset - 16) : 2016
+        height: termPage.fullscreen ? (Theme.canvasHeight - 24) : 1048
 
         // Dynamic tab buttons (Shell, Journal, + extra tabs up to 4)
         Repeater {
@@ -36,6 +37,7 @@ Item {
                 required property int index
                 required property var modelData
 
+                visible: !termPage.fullscreen
                 x: 24 + index * 240
                 y: 12
                 width: 225
@@ -53,7 +55,7 @@ Item {
 
         // "+" Add tab button (shown while tabCount < 4)
         ActionButton {
-            visible: terminal.tabCount < 4
+            visible: !termPage.fullscreen && terminal.tabCount < 4
             x: 24 + terminal.tabCount * 240
             y: 12
             width: 78
@@ -68,7 +70,8 @@ Item {
 
         // Font size controls
         Text {
-            x: 1174
+            visible: !termPage.fullscreen
+            x: 1074
             y: 33
             width: 117
             text: "Font"
@@ -80,7 +83,8 @@ Item {
         }
 
         ActionButton {
-            x: 1312
+            visible: !termPage.fullscreen
+            x: 1212
             y: 12
             width: 80
             height: 70
@@ -94,7 +98,8 @@ Item {
         }
 
         ActionButton {
-            x: 1404
+            visible: !termPage.fullscreen
+            x: 1304
             y: 12
             width: 80
             height: 70
@@ -109,15 +114,50 @@ Item {
 
         // Keyboard show/hide toggle (expands viewport 540px <-> 860px)
         ActionButton {
-            x: 1512
+            visible: !termPage.fullscreen
+            x: 1412
             y: 12
-            width: 480
+            width: 280
             height: 70
             text: termPage.keyboardVisible ? "Hide keyboard" : "Show keyboard"
             selected: termPage.keyboardVisible
-            fontSize: 23
+            fontSize: 22
             onClicked: {
                 termPage.keyboardVisible = !termPage.keyboardVisible
+                termPage.forceActiveFocus()
+            }
+        }
+
+        // Fullscreen terminal view toggle
+        ActionButton {
+            visible: !termPage.fullscreen
+            x: 1712
+            y: 12
+            width: 280
+            height: 70
+            text: "Fullscreen"
+            selected: termPage.fullscreen
+            fontSize: 22
+            onClicked: {
+                termPage.fullscreen = true
+                termPage.forceActiveFocus()
+            }
+        }
+
+        // Floating exit control when in fullscreen terminal view
+        ActionButton {
+            visible: termPage.fullscreen
+            z: 20
+            x: workCard.width - 156
+            y: 22
+            width: 132
+            height: 50
+            opacity: 0.85
+            text: "Exit"
+            fontSize: 21
+            selected: true
+            onClicked: {
+                termPage.fullscreen = false
                 termPage.forceActiveFocus()
             }
         }
@@ -125,10 +165,10 @@ Item {
         // Live PTY Viewport (#111517, r=12)
         Rectangle {
             id: viewportFrame
-            x: 24
-            y: 92
-            width: 1968
-            height: termPage.keyboardVisible ? 540 : 860
+            x: termPage.fullscreen ? 12 : 24
+            y: termPage.fullscreen ? 12 : 92
+            width: termPage.fullscreen ? (workCard.width - 24) : 1968
+            height: termPage.fullscreen ? (workCard.height - 24) : (termPage.keyboardVisible ? 540 : 860)
             radius: Theme.radiusButton
             color: Theme.viewportBg
             clip: true
@@ -140,27 +180,41 @@ Item {
                 fontSize: terminal.fontSize
             }
 
-            // Touch vertical drag scrollback + tap to focus hardware keyboard
+            // Touch tap (TUI mouse click + focus) & vertical drag (scrollback / TUI wheel / pager arrows)
             MouseArea {
                 anchors.fill: parent
+                property real startX: 0
+                property real startY: 0
                 property real lastY: 0
                 property real accumY: 0
+                property bool moved: false
 
                 onPressed: function(mouse) {
+                    startX = mouse.x
+                    startY = mouse.y
                     lastY = mouse.y
                     accumY = 0
+                    moved = false
                     termPage.forceActiveFocus()
                 }
                 onPositionChanged: function(mouse) {
                     if (!pressed) return
+                    if (!moved && (Math.abs(mouse.x - startX) > 14 || Math.abs(mouse.y - startY) > 14)) {
+                        moved = true
+                    }
                     var dy = mouse.y - lastY
                     lastY = mouse.y
                     accumY += dy
                     var stepPx = Math.max(24, terminal.fontSize * 1.4)
                     if (Math.abs(accumY) >= stepPx) {
                         var lines = Math.trunc(accumY / stepPx)
-                        termCanvas.scrollLines(lines)
+                        termCanvas.touchScroll(lines, mouse.x, mouse.y)
                         accumY -= lines * stepPx
+                    }
+                }
+                onReleased: function(mouse) {
+                    if (!moved) {
+                        termCanvas.touchTap(mouse.x, mouse.y)
                     }
                 }
             }
@@ -174,6 +228,7 @@ Item {
                 required property int index
                 required property string modelData
 
+                visible: !termPage.fullscreen
                 x: 24 + index * 180
                 y: termPage.keyboardVisible ? 644 : 964
                 width: 164
@@ -199,7 +254,7 @@ Item {
 
         // Ergonomic Split Thumb Keyboard (y = 728 inside workCard = 744 global)
         SplitKeyboard {
-            visible: termPage.keyboardVisible
+            visible: !termPage.fullscreen && termPage.keyboardVisible
             x: 0
             y: 728
             onTextKey: function(ch) {

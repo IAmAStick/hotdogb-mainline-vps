@@ -1020,6 +1020,12 @@ if [ "$ENABLE_NODECTL" = "1" ]; then
     fi
 fi
 
+# Pin fallback DNS resolvers for Docker so containers started before Wi-Fi DHCP don't cache 127.0.0.1
+mkdir -p "$ROOTFS/etc/docker"
+cat > "$ROOTFS/etc/docker/daemon.json" <<'EOF'
+{"dns": ["1.1.1.1", "9.9.9.9"]}
+EOF
+
 # Enable all core VPS services & mask getty@tty1 so OLED UI owns tty1 cleanly
 chroot "$ROOTFS" /bin/bash -Eeuo pipefail -c "
 systemctl mask getty@tty1.service

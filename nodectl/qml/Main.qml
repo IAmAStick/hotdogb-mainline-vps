@@ -43,8 +43,9 @@ Window {
         color: Theme.bg
         clip: true
 
-        // Persistent Left Navigation Rail (272px wide, 64px notch-safe inset)
+        // Persistent Left Navigation Rail (272px wide, 64px notch-safe inset; hidden in fullscreen terminal)
         NavRail {
+            visible: !(win.currentSection === "Terminal" && termPage.fullscreen)
             x: 0
             y: 0
             z: 10
@@ -106,6 +107,7 @@ Window {
 
         // Primary Destination 4: Terminal (kept instantiated so PTY tabs survive navigation!)
         TerminalPage {
+            id: termPage
             visible: win.currentSection === "Terminal"
         }
 

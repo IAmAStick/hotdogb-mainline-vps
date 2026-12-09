@@ -40,11 +40,14 @@ public:
     int scrollbackSize() const { return static_cast<int>(m_scrollback.size()); }
     int scrollOffset() const { return m_scrollOffset; }
     bool inAltScreen() const { return m_inAltScreen; }
+    bool appCursorKeys() const { return m_appCursorKeys; }
+    bool mouseTracking() const { return m_mouseMode != 0; }
 
     const TermRow &visibleRow(int row) const;
 
     void resize(int cols, int rows);
     void writeBytes(const QByteArray &data);
+    void sendMouseEvent(int button, bool pressed, int col, int row);
     void scrollBy(int deltaLines);
     void resetScroll();
 
@@ -87,6 +90,10 @@ private:
     bool m_cursorVisible = true;
     bool m_pendingWrap = false;
     bool m_inAltScreen = false;
+    bool m_appCursorKeys = false;
+    int m_mouseMode = 0;
+    bool m_sgrMouse = false;
+    bool m_altScroll = false;
     int m_scrollOffset = 0;
 
     // Current pen attributes
@@ -183,6 +190,8 @@ public:
     void setFontSize(int px);
 
     Q_INVOKABLE void scrollLines(int delta);
+    Q_INVOKABLE void touchTap(qreal x, qreal y);
+    Q_INVOKABLE void touchScroll(int lines, qreal x, qreal y);
 
     void paint(QPainter *painter) override;
 

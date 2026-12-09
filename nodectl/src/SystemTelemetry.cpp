@@ -117,6 +117,12 @@ SystemTelemetry::SystemTelemetry(QObject *parent)
 
     readChargeConfig();
     readBacklight();
+    if (m_brightnessPercent == 0) {
+        const int restore = std::max(40, static_cast<int>(std::round(0.45 * m_maxBrightness)));
+        m_savedRawBrightness = restore;
+        applyBrightnessNow(restore);
+        readBacklight();
+    }
     readBootSlot();
     pollFast();
     pollSlow();
